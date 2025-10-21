@@ -206,34 +206,40 @@ export default function Admin() {
         const userData = userSnap.data()
         const oldDepts = userData.departments || []
         
-        // For departments that are being removed, decrement the filledCount
+        // Collect all department ids we will touch and read them first
+        const touchedDeptIds = Array.from(new Set([...oldDepts, ...departments]))
+        const deptDataMap: Record<string, { ref: any; filledCount: number }> = {}
+
+        for (const id of touchedDeptIds) {
+          const deptRef = doc(db, 'departments', id)
+          const dsnap = await tx.get(deptRef)
+          if (dsnap.exists()) {
+            const ddata = dsnap.data() as any
+            deptDataMap[id] = { ref: deptRef, filledCount: ddata.filledCount || 0 }
+          }
+        }
+
+        // Compute new filledCounts based on removals and additions
         for (const oldDeptId of oldDepts) {
           if (!departments.includes(oldDeptId)) {
-            const deptRef = doc(db, 'departments', oldDeptId)
-            const deptSnap = await tx.get(deptRef)
-            
-            if (deptSnap.exists()) {
-              const deptData = deptSnap.data()
-              const currentCount = deptData.filledCount || 0
-              tx.update(deptRef, { filledCount: Math.max(0, currentCount - 1) })
-            }
+            const info = deptDataMap[oldDeptId]
+            if (info) info.filledCount = Math.max(0, info.filledCount - 1)
           }
         }
-        
-        // For departments that are being added, increment the filledCount
+
         for (const newDeptId of departments) {
           if (!oldDepts.includes(newDeptId)) {
-            const deptRef = doc(db, 'departments', newDeptId)
-            const deptSnap = await tx.get(deptRef)
-            
-            if (deptSnap.exists()) {
-              const deptData = deptSnap.data()
-              const currentCount = deptData.filledCount || 0
-              tx.update(deptRef, { filledCount: currentCount + 1 })
-            }
+            const info = deptDataMap[newDeptId]
+            if (info) info.filledCount = info.filledCount + 1
           }
         }
-        
+
+        // Perform all writes after all reads have completed
+        for (const id of Object.keys(deptDataMap)) {
+          const info = deptDataMap[id]
+          tx.update(info.ref, { filledCount: info.filledCount })
+        }
+
         // Update the user's departments
         tx.update(userRef, { departments })
       })
@@ -264,18 +270,28 @@ export default function Admin() {
         const userData = userSnap.data()
         const oldDepts = userData.departments || []
         
-        // For each department, decrement the filledCount
-        for (const oldDeptId of oldDepts) {
-          const deptRef = doc(db, 'departments', oldDeptId)
-          const deptSnap = await tx.get(deptRef)
-          
-          if (deptSnap.exists()) {
-            const deptData = deptSnap.data()
-            const currentCount = deptData.filledCount || 0
-            tx.update(deptRef, { filledCount: Math.max(0, currentCount - 1) })
+        // Read all department docs first
+        const deptMap: Record<string, { ref: any; filledCount: number }> = {}
+        for (const id of oldDepts) {
+          const deptRef = doc(db, 'departments', id)
+          const dsnap = await tx.get(deptRef)
+          if (dsnap.exists()) {
+            const ddata = dsnap.data() as any
+            deptMap[id] = { ref: deptRef, filledCount: ddata.filledCount || 0 }
           }
         }
-        
+
+        // Compute decremented counts
+        for (const id of Object.keys(deptMap)) {
+          const info = deptMap[id]
+          info.filledCount = Math.max(0, info.filledCount - 1)
+        }
+
+        // Perform writes after all reads
+        for (const id of Object.keys(deptMap)) {
+          tx.update(deptMap[id].ref, { filledCount: deptMap[id].filledCount })
+        }
+
         // Reset the user's departments
         tx.update(userRef, { departments: [] })
       })
